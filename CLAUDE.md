@@ -19,23 +19,20 @@ Self-hosted portfolio & dividend tracker (DEGIRO-focused, EUR reporting, ~10 use
 - **Bilingual UI**: every user-facing string goes through `__()` with a key in *both* `lang/en/` and `lang/nl/` — never hardcode either language in a Blade/PHP file. Locale comes from `Accept-Language` (`SetLocale` middleware), not a user setting. (Overrides my personal "UI strings are Dutch" default — this app is English-first with a Dutch translation.)
 - **Numbers do NOT follow the UI language**: everything is reported in EUR, so notation is euro-style (`€ 24.839,22`) in both languages. `Number::useLocale(NumberFormat::LOCALE)` in `AppServiceProvider` pins it for our own calls; never pass a `locale:` argument to `Number::`, and charts read `NumberFormat::js()`. **Filament's `->money()`/`->numeric()` do NOT follow it** — they resolve `getDefaultNumberLocale() ?? config('app.locale')`, i.e. Accept-Language, so an English UI renders `€1,048.37`. Every `Table`/`Schema` therefore opens with `->defaultNumberLocale(NumberFormat::LOCALE)`; add it to any new one. Money keeps a fixed 2 decimals (`€ 24.839,20`) — and **prices, average cost and fees count as money**, so they get `precision: NumberFormat::DECIMALS` too (`$ 120,50`, not `$ 120,5`). Only **quantities and per-share dividends** are trimmed to what the instrument needs: pass `maxPrecision`/`maxDecimalPlaces: NumberFormat::MAX_DECIMALS` there, never a fixed count, or a `0,0525` dividend rounds away to `0,05`. Non-EUR amounts show the currency **symbol**, never the code — `NumberFormat::symbol()` / `NumberFormat::money()`. Only words and month names follow the locale.
 
-## Production server (Hetzner VPS)
-- SSH: `root@46.62.196.140` (no alias). Live: **https://tally.d-jordy.nl**. Compose **v2 plugin** installed (`docker compose`, not v1 `docker-compose`).
-- Isolated per-service stacks under `/srv/`, all on one external network `web`; only Caddy publishes 80/443:
-  - `/srv/caddy/` — Caddy + TLS (Let's Encrypt prod, global email). Main `Caddyfile` has vault + d-jordy.nl blocks + `import conf.d/*.caddy`; bind-mounts `/srv/tally/Caddyfile` for the tally block. Reaches apps by service-name alias on `web` (`tally-web`, `vaultwarden`, `portfolio`).
-  - `/srv/tally/` — git clone of this repo. Run: `docker compose -f docker-compose.yml -f docker-compose.prod.yml ...` (prod overlay = no host ports, joins `web`, alias `tally-web`). Project name `tally`. **`.env` is on-server only, NOT committed** (real APP_KEY + DB pw).
-  - `/srv/vaultwarden/`, `/srv/portfolio/` (static nginx) — unrelated to Tally, leave alone.
-- DB lives in container `tally-db-1` (postgres:16), volume `tally_pgdata`. Code is bind-mounted from `/srv/tally`; vendor/node_modules/build come from the built image via volumes.
+## Production server (home laptop)
+- Prod is **not** on Hetzner anymore (the old `root@46.62.196.140` VPS is gone). It runs on the home laptop that also runs Home Assistant: `ssh jordy@192.168.1.87` — LAN only, works from this machine (unlike GitHub SSH, Zscaler doesn't block it). Live: **https://tally.d-jordy.nl**, via Cloudflare → `cloudflared` + `caddy` from `~/home-server` (a separate repo) on external network `web`.
+- Checkout: `~/tally` (git clone, project name `tally`). Run: `docker compose -f docker-compose.yml -f docker-compose.prod.yml ...` (prod overlay = no host ports, joins `web`, alias `tally-web`). **`.env` is on-server only, NOT committed** (real APP_KEY + DB pw).
+- DB lives in container `tally-db-1` (postgres:16), volume `tally_pgdata`. vendor/node_modules/build come from the built image via volumes.
 
 ### Operating prod
-- Logs: `ssh root@46.62.196.140 'docker logs tally-app-1 --tail 50'` (also `tally-worker-1`, `tally-scheduler-1`, `caddy-caddy-1`). App log: `docker exec tally-app-1 tail -n 100 storage/logs/laravel.log`.
-- Artisan/tinker: `docker exec tally-app-1 php artisan ...`.
-- **Deploy = push a `v*` tag.** `git tag -a v1.2.3 -m '…' && git push origin v1.2.3` triggers `.github/workflows/deploy.yml` (SSH deploy) + `release.yml` (GHCR image). Don't SSH in to deploy by hand. App auto-migrates on boot (entrypoint `migrate --force`).
+- Logs: `ssh jordy@192.168.1.87 'docker logs tally-app-1 --tail 50'` (also `tally-worker-1`, `tally-scheduler-1`). App log: `docker exec tally-app-1 tail -n 100 storage/logs/laravel.log`. Artisan: `docker exec tally-app-1 php artisan ...`.
+- **Deploy = tag, then run it by hand on the laptop.** `git tag -a v1.2.3 -m '…' && git push origin v1.2.3` (also builds the GHCR image via `release.yml`), then `ssh jordy@192.168.1.87 'cd ~/tally && git fetch --tags --prune --force origin && git checkout --force v1.2.3 && bash bin/deploy.sh'`. `deploy.yml` still SSHes from GitHub and fails silently (`ssh-keyscan` to a LAN IP) — ignore that red run.
 - Compiled Vite assets live in the **`vite_build` named volume**, which Docker only seeds on first creation — a rebuilt image alone will NOT refresh it. The Dockerfile stashes the bundle in `/opt/vite-build` and the entrypoint copies it back into `public/build` every boot. Don't "simplify" that away or prod silently serves the CSS from the very first build.
+- Every service has its **own anonymous `vendor`/`node_modules` volume**, and `docker compose up -d` reuses it on recreate — so a new composer package never lands, in dev (after `composer require`) or on prod (after a rebuilt image), and the app crashes on a missing provider. Fix: `up -d --renew-anon-volumes` (then `package:discover` + `optimize` on prod). Bit v1.9.0 (`laravel/mcp`).
 
 ### Known warts
 - **Boot migration race**: app+worker+scheduler all `migrate --force` at boot → worker crash-loops ~10s then self-heals; recurs each redeploy. Cosmetic. Fix = gate migrate to app only.
-- **Mail = log driver** → Filament password-reset / email-verification don't send. Verify link is in `storage/logs/laravel.log`. Set SMTP in `/srv/tally/.env` to fix properly.
+- **Mail = log driver** → Filament password-reset / email-verification don't send. Verify link is in `storage/logs/laravel.log`. Set SMTP in `~/tally/.env` on the laptop to fix properly.
 - Trusts all proxies (`bootstrap/app.php`) — fine, Caddy is sole ingress.
 
 ## Git
