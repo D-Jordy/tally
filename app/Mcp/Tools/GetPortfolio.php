@@ -11,7 +11,7 @@ use Laravel\Mcp\Server\Tool;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[IsReadOnly]
-#[Description('Current portfolio: total value, total deposited, gains, fees, and every open position (stock or ETF) with quantity, average cost, cost basis, latest price, current value and dividends received. Closed positions are included separately.')]
+#[Description('Current portfolio: total value, change on the latest trading day, when prices were last refreshed, total deposited, gains, fees, and every open position (stock or ETF) with quantity, average cost, cost basis, latest price, current value and dividends received. Closed positions are included separately.')]
 class GetPortfolio extends Tool
 {
     public function handle(Request $request, ComputePortfolio $portfolio): Response

@@ -11,6 +11,7 @@ Artisan::command('inspire', function () {
 
 Schedule::job(new SyncMarketDataJob)->dailyAt('02:00');
 
-// Intraday refresh from EU open until US close; the nightly run catches final closes.
-Schedule::job(new SyncMarketDataJob)->hourly()->weekdays()
-    ->between('9:00', '22:00')->timezone('Europe/Amsterdam');
+// Intraday prices from EU open until US close; the nightly run catches final closes.
+// timezone() comes first because between() reads it when it is called.
+Schedule::job(new SyncMarketDataJob(pricesOnly: true))->timezone('Europe/Amsterdam')
+    ->everyFifteenMinutes()->weekdays()->between('9:00', '22:00');

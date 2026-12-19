@@ -179,4 +179,23 @@ class ComputePortfolioHistoryTest extends TestCase
         $this->assertCount(count($first) + 1, $updated);
         $this->assertSame(1500.0, (float) end($updated)['total_value_eur']);
     }
+
+    public function test_cache_is_invalidated_when_an_existing_price_is_refreshed(): void
+    {
+        $user = User::factory()->create();
+        $account = Account::factory()->for($user)->create();
+        $instrument = Instrument::factory()->create();
+
+        $this->buy($account, $instrument, 10, '2024-01-02');
+        $this->price($instrument, 100, '2024-01-02');
+        $this->price($instrument, 120, '2024-06-30');
+        $this->history($user);
+
+        $this->travel(15)->minutes();
+        PriceHistory::where('date', '2024-06-30')->update(['close' => 125]);
+
+        $series = $this->history($user);
+
+        $this->assertSame(1250.0, (float) end($series)['total_value_eur']);
+    }
 }
