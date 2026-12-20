@@ -16,6 +16,11 @@ class SyncMarketDataJob implements ShouldQueue
 
     public int $timeout = 300;
 
+    /**
+     * @param  bool  $pricesOnly  Skip dividends and analyst data, which don't move intraday.
+     */
+    public function __construct(public bool $pricesOnly = false) {}
+
     public function handle(PriceSyncService $sync, DividendSyncService $dividendSync, YahooFinanceAdapter $yahoo): void
     {
         $instruments = Instrument::whereNotNull('yahoo_symbol')->get();
@@ -28,6 +33,10 @@ class SyncMarketDataJob implements ShouldQueue
                 Log::error("SyncMarketData: {$instrument->yahoo_symbol} failed", [
                     'error' => $e->getMessage(),
                 ]);
+            }
+
+            if ($this->pricesOnly) {
+                continue;
             }
 
             try {

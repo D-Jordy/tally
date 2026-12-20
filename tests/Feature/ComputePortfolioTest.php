@@ -243,4 +243,45 @@ class ComputePortfolioTest extends TestCase
         $this->assertCount(1, $result['positions']);
         $this->assertSame([], $result['closed_positions']);
     }
+
+    public function test_day_change_compares_the_latest_price_with_the_previous_close(): void
+    {
+        $user = User::factory()->create();
+        $account = Account::factory()->for($user)->create();
+        $open = Instrument::factory()->create();
+        $closedExchange = Instrument::factory()->create();
+
+        $this->buy($account, $open, 10, 100);
+        $this->price($open, 90, date: '2024-12-27');
+        $this->price($open, 100, date: '2024-12-30');
+        $this->price($open, 103, date: '2024-12-31');
+
+        // Last traded a day earlier, so its move is not part of the latest day.
+        $this->buy($account, $closedExchange, 1, 100);
+        $this->price($closedExchange, 50, date: '2024-12-27');
+        $this->price($closedExchange, 70, date: '2024-12-30');
+
+        $result = $this->compute($user);
+
+        $this->assertSame(30.0, (float) $result['summary']['day_change_eur']);
+        $this->assertEqualsWithDelta(30 / 1070, $result['summary']['day_change_pct'], 0.0001);
+        $this->assertSame('2024-12-31', $result['summary']['price_date']);
+        $this->assertNotNull($result['summary']['prices_updated_at']);
+        $this->assertSame(20.0, (float) $result['positions'][1]['day_change_eur']);
+    }
+
+    public function test_day_change_is_null_for_a_position_with_a_single_price(): void
+    {
+        $user = User::factory()->create();
+        $account = Account::factory()->for($user)->create();
+        $instrument = Instrument::factory()->create();
+
+        $this->buy($account, $instrument, 10, 100);
+        $this->price($instrument, 103);
+
+        $result = $this->compute($user);
+
+        $this->assertNull($result['positions'][0]['day_change_eur']);
+        $this->assertSame(0.0, (float) $result['summary']['day_change_eur']);
+    }
 }

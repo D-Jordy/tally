@@ -44,7 +44,8 @@ class PriceSyncService
                 $row['currency']
             );
 
-            $records[] = [
+            // Keyed by date: an upsert chunk may not hold the same day twice.
+            $records[$row['date']] = [
                 'instrument_id' => $instrument->id,
                 'date' => $row['date'],
                 'close' => $close,
@@ -90,7 +91,7 @@ class PriceSyncService
         $records = [];
 
         foreach ($rows as $row) {
-            $records[] = [
+            $records[$row['date']] = [
                 'date' => $row['date'],
                 'currency' => $currency,
                 'rate_to_eur' => (string) $row['rate'],
@@ -142,7 +143,9 @@ class PriceSyncService
         $latest = PriceHistory::where('instrument_id', $instrument->id)->max('date');
 
         if ($latest) {
-            return Carbon::parse($latest)->addDay()->toDateString();
+            // Re-fetch the latest stored day: a row written mid-session holds an intraday
+            // price, and starting from the next day would freeze it there for good.
+            return Carbon::parse($latest)->toDateString();
         }
 
         $first = Transaction::where('instrument_id', $instrument->id)
@@ -157,7 +160,7 @@ class PriceSyncService
         $latest = FxRate::where('currency', $currency)->max('date');
 
         if ($latest) {
-            return Carbon::parse($latest)->addDay()->toDateString();
+            return Carbon::parse($latest)->toDateString();
         }
 
         $earliest = Transaction::orderBy('executed_at')->value('executed_at');

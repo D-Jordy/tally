@@ -33,6 +33,7 @@ class ComputePortfolio
         $instrumentIds = $byInstrument->keys()->all();
 
         $latestPrices = $this->latestPricesFor($instrumentIds);
+        $previousCloses = $this->previousClosesFor($instrumentIds);
 
         // Load FX rates for all relevant currencies: prices + dividend currencies.
         $dividendRows = $this->rawDividendRows($accountIds, $instrumentIds);
@@ -58,6 +59,7 @@ class ComputePortfolio
                 $latestPrices->get($instrumentId),
                 $latestFxRates,
                 (float) ($dividendsByInstrument->get($instrumentId) ?? 0),
+                $previousCloses->get($instrumentId),
             );
 
             if ($result === null) {
@@ -92,6 +94,7 @@ class ComputePortfolio
         $latestPrice,
         Collection $fxRates,
         float $dividendEur,
+        ?string $previousClose = null,
     ): ?array {
         // Running WAC — two cost tracks:
         //   runningLocalCost  abs(local_value) in instrument's own currency, fee-free → avg price display
@@ -207,6 +210,11 @@ class ComputePortfolio
             ? $unrealizedGain / $feeFreeBasicEur
             : null;
 
+        // Price move since the previous close, at today's FX rate.
+        $dayChangeEur = ($currentValueEur !== null && $previousClose !== null)
+            ? ((float) $latestPrice->close - (float) $previousClose) * $currentQty * $fxRate
+            : null;
+
         return [
             'instrument_id' => $instrument->id,
             'name' => $instrument->name,
@@ -221,6 +229,8 @@ class ComputePortfolio
             'latest_price' => $latestPrice ? round((float) $latestPrice->close, 4) : null,
             'latest_price_currency' => $latestPrice?->currency,
             'latest_price_date' => $latestPrice?->date->toDateString(),
+            'latest_price_updated_at' => $latestPrice?->updated_at?->toIso8601String(),
+            'day_change_eur' => $dayChangeEur !== null ? round($dayChangeEur, 2) : null,
             'current_value_eur' => $currentValueEur !== null ? round($currentValueEur, 2) : null,
             'unrealized_gain_eur' => $unrealizedGain !== null ? round($unrealizedGain, 2) : null,
             'unrealized_gain_pct' => $unrealizedGainPct !== null ? round($unrealizedGainPct, 4) : null,
@@ -284,11 +294,23 @@ class ComputePortfolio
     private function latestPricesFor(array $instrumentIds): Collection
     {
         return PriceHistory::whereIn('instrument_id', $instrumentIds)
-            ->select(DB::raw('DISTINCT ON (instrument_id) instrument_id, date, close, currency'))
+            ->select(DB::raw('DISTINCT ON (instrument_id) instrument_id, date, close, currency, updated_at'))
             ->orderBy('instrument_id')
             ->orderByDesc('date')
             ->get()
             ->keyBy('instrument_id');
+    }
+
+    /**
+     * The close of the trading day before the latest one, keyed by instrument.
+     */
+    private function previousClosesFor(array $instrumentIds): Collection
+    {
+        $ranked = PriceHistory::whereIn('instrument_id', $instrumentIds)
+            ->select('instrument_id', 'close')
+            ->selectRaw('ROW_NUMBER() OVER (PARTITION BY instrument_id ORDER BY date DESC) AS recency');
+
+        return DB::query()->fromSub($ranked, 'ranked')->where('recency', 2)->pluck('close', 'instrument_id');
     }
 
     private function latestFxRatesFor(Collection $currencies): Collection
@@ -332,6 +354,13 @@ class ComputePortfolio
         $totalRealized = array_sum(array_column($positions, 'realized_gain_eur'));
         $totalDividend = array_sum(array_column($positions, 'dividend_eur'));
 
+        // Only positions priced on the most recent trading day: one whose exchange was
+        // closed would otherwise add an older day's move to today's.
+        $priceDate = max([null, ...array_column($positions, 'latest_price_date')]);
+        $pricedToday = array_filter($positions, fn ($p) => $priceDate && ($p['latest_price_date'] ?? null) === $priceDate);
+        $dayChange = array_sum(array_column($pricedToday, 'day_change_eur'));
+        $previousValue = $totalValue - $dayChange;
+
         // Net gain = what the portfolio is actually worth minus what was deposited.
         // This is the single ground-truth number. The breakdown (unrealised + realised +
         // dividends) does not sum to it because broker fees on open positions are excluded
@@ -340,6 +369,10 @@ class ComputePortfolio
 
         return [
             'total_value_eur' => round($totalValue, 2),
+            'day_change_eur' => round($dayChange, 2),
+            'day_change_pct' => $previousValue > 0 ? round($dayChange / $previousValue, 4) : null,
+            'price_date' => $priceDate,
+            'prices_updated_at' => max([null, ...array_column($pricedToday, 'latest_price_updated_at')]),
             'deposited_eur' => round($deposited, 2),
             'net_gain_eur' => round($netGain, 2),
             'net_gain_pct' => $deposited > 0 ? round($netGain / $deposited, 4) : null,
@@ -355,6 +388,10 @@ class ComputePortfolio
     {
         return [
             'total_value_eur' => 0,
+            'day_change_eur' => 0,
+            'day_change_pct' => null,
+            'price_date' => null,
+            'prices_updated_at' => null,
             'deposited_eur' => 0,
             'net_gain_eur' => 0,
             'net_gain_pct' => null,

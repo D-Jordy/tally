@@ -31,7 +31,7 @@ class ComputePortfolioHistory
         // The forward-scan below is pure over (prices, fx, txns, cash). Cache the result and
         // key it on a cheap signature of those inputs, so a market-data sync or an import
         // invalidates it automatically — no event wiring.
-        // ponytail: signature costs ~7 indexed aggregates per call; fine vs. the full scan.
+        // ponytail: signature costs ~9 aggregates per call; fine vs. the full scan.
         return Cache::remember(
             $this->cacheKey($user, $accountIds, $instrumentIds),
             now()->addDay(),
@@ -223,8 +223,10 @@ class ComputePortfolioHistory
     {
         $signature = implode('|', [
             PriceHistory::whereIn('instrument_id', $instrumentIds)->max('date'),
+            PriceHistory::whereIn('instrument_id', $instrumentIds)->max('updated_at'),
             PriceHistory::whereIn('instrument_id', $instrumentIds)->count(),
             FxRate::max('date'),
+            FxRate::max('updated_at'),
             Transaction::whereIn('account_id', $accountIds)->max('updated_at'),
             Transaction::whereIn('account_id', $accountIds)->count(),
             CashMovement::whereIn('account_id', $accountIds)->max('updated_at'),
